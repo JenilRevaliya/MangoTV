@@ -1,5 +1,6 @@
 package com.gathin.tvhome.rooster;
 
+import android.os.SystemClock;
 import android.util.Base64;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -9,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
@@ -41,7 +43,16 @@ public class RoosterCloudClient {
     private volatile Socket wsSocket;
     private volatile OutputStream wsOut;
     private volatile boolean wsRunning = false;
+    private volatile long lastInboundElapsedMs = 0L;
     private final Object writeLock = new Object();
+
+    public boolean isConnected() {
+        return wsRunning && wsSocket != null && !wsSocket.isClosed();
+    }
+
+    public long getLastInboundElapsedMs() {
+        return lastInboundElapsedMs;
+    }
 
     public static void assertSecureBaseUrl(String baseUrl) throws IOException {
         URI uri = URI.create(baseUrl);
@@ -130,17 +141,22 @@ public class RoosterCloudClient {
         int port = base.getPort() > 0 ? base.getPort() : (isSecure ? 443 : 80);
         String wsPath = "/api/v1/devices/ws";
 
+        Socket rawSocket = new Socket();
+        rawSocket.setTcpNoDelay(true);
+        rawSocket.setKeepAlive(true);
+        rawSocket.connect(new InetSocketAddress(host, port), 8_000);
+        rawSocket.setSoTimeout(45_000);
+
         Socket socket;
         if (isSecure) {
-            SSLSocket ssl = (SSLSocket) SSLSocketFactory.getDefault().createSocket(host, port);
+            SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(rawSocket, host, port, true);
             ssl.setTcpNoDelay(true);
-            ssl.setSoTimeout(70_000);
+            ssl.setKeepAlive(true);
+            ssl.setSoTimeout(45_000);
             ssl.startHandshake();
             socket = ssl;
         } else {
-            socket = new Socket(host, port);
-            socket.setTcpNoDelay(true);
-            socket.setSoTimeout(70_000);
+            socket = rawSocket;
         }
 
         byte[] keyBytes = new byte[16];
@@ -184,6 +200,7 @@ public class RoosterCloudClient {
         wsSocket = socket;
         wsOut = rawOut;
         wsRunning = true;
+        lastInboundElapsedMs = SystemClock.elapsedRealtime();
         listener.onOpen();
 
         // Read loop on caller's background thread
@@ -222,10 +239,13 @@ public class RoosterCloudClient {
                     }
                 }
 
+                lastInboundElapsedMs = SystemClock.elapsedRealtime();
                 if (opcode == 0x01) { // Text frame
                     listener.onMessage(new String(payload, StandardCharsets.UTF_8));
                 } else if (opcode == 0x09) { // Ping -> Pong
                     sendControlFrame(0x0A, payload);
+                } else if (opcode == 0x0A) { // Pong received
+                    // lastInboundElapsedMs already updated above
                 } else if (opcode == 0x08) { // Close
                     if (payload.length >= 2) {
                         closeCode = ((payload[0] & 0xFF) << 8) | (payload[1] & 0xFF);

@@ -286,8 +286,8 @@ public class SecureDeviceStore {
         if (anchorServer > 0L && anchorElapsed > 0L && currentElapsed >= anchorElapsed) {
             return anchorServer + (currentElapsed - anchorElapsed);
         }
-        // Fallback when rebooted before first cloud sync: use wall clock
-        return System.currentTimeMillis();
+        // Fallback after reboot before first cloud sync: never roll backward below last known server time
+        return Math.max(System.currentTimeMillis(), anchorServer);
     }
 
     public void setSessionLockDeadlineEpochMs(long deadlineEpochMs) {

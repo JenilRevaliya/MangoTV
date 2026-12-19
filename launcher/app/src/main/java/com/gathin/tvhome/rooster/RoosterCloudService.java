@@ -7,13 +7,16 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import com.gathin.tvhome.MainActivity;
 import java.time.Instant;
@@ -74,6 +77,9 @@ public class RoosterCloudService extends Service {
     private RoosterHdmiHudOverlay hdmiHudOverlay;
     private volatile long hudVisibleUntilElapsedMs = 0L;
     private volatile boolean serviceRunning = false;
+    private volatile long currentBackoffMs = 1_500L;
+    private volatile String lastLinkAddresses = "";
+    private volatile int heartbeatTickCount = 0;
     private final java.util.LinkedHashSet<String> recentCommandIds = new java.util.LinkedHashSet<>();
     private Thread wsThread;
     private final Object wsSleepLock = new Object();
@@ -146,10 +152,50 @@ public class RoosterCloudService extends Service {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    // Wake the reconnect loop immediately when Wi-Fi/Ethernet comes back
+                    // Reset backoff and wake reconnect loop immediately when Wi-Fi/Ethernet returns
+                    currentBackoffMs = 1_500L;
                     synchronized (wsSleepLock) {
                         wsSleepLock.notifyAll();
                     }
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    // Immediately break any hung half-open socket instead of waiting for SO_TIMEOUT
+                    lastLinkAddresses = "";
+                    setConnectionState("DISCONNECTED");
+                    cloudClient.closeWebSocket();
+                    synchronized (wsSleepLock) {
+                        wsSleepLock.notifyAll();
+                    }
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        if (!cloudClient.isConnected()) {
+                            currentBackoffMs = 1_500L;
+                            synchronized (wsSleepLock) {
+                                wsSleepLock.notifyAll();
+                            }
+                        }
+                    }
+                }
+
+                @Override
+                public void onLinkPropertiesChanged(Network network, LinkProperties props) {
+                    if (props == null) return;
+                    String currentAddrs = props.getLinkAddresses().toString();
+                    if (!lastLinkAddresses.isEmpty() && !lastLinkAddresses.equals(currentAddrs)) {
+                        // Local IP / DHCP lease changed — drop old socket and reconnect immediately
+                        Log.i(TAG, "LAN IP changed — reconnecting WSS immediately");
+                        currentBackoffMs = 1_500L;
+                        cloudClient.closeWebSocket();
+                        synchronized (wsSleepLock) {
+                            wsSleepLock.notifyAll();
+                        }
+                    }
+                    lastLinkAddresses = currentAddrs;
                 }
             };
             connectivityManager.registerDefaultNetworkCallback(networkCallback);
@@ -260,7 +306,7 @@ public class RoosterCloudService extends Service {
 
     private void startCloudLoop() {
         wsThread = new Thread(() -> {
-            long backoffMs = 1_500L;
+            currentBackoffMs = 1_500L;
             while (serviceRunning) {
                 if (!secureStore.isPaired()) {
                     setConnectionState("NOT_PAIRED");
@@ -276,10 +322,13 @@ public class RoosterCloudService extends Service {
                             new RoosterCloudClient.WsListener() {
                                 @Override
                                 public void onOpen() {
+                                    currentBackoffMs = 1_500L;
+                                    heartbeatTickCount = 0;
                                     setConnectionState("CONNECTED");
                                     lastErrorMessage = "";
                                     startHeartbeatSender();
                                     sendCapabilityReportAsync();
+                                    sendHeartbeatNowAsync();
                                 }
 
                                 @Override
@@ -304,14 +353,13 @@ public class RoosterCloudService extends Service {
                                 }
                             }
                     );
-                    backoffMs = 1_500L;
                 } catch (Exception e) {
                     String msg = e.getMessage() == null ? "Connection failed" : e.getMessage();
                     if (msg.contains("403") || msg.toLowerCase().contains("disabled")) {
                         setConnectionState("FEATURE_DISABLED");
                         lastErrorMessage = "Disabled by admin";
                         hdmiHudOverlay.hide();
-                        backoffMs = 60_000L;
+                        currentBackoffMs = 60_000L;
                     } else {
                         setConnectionState("DISCONNECTED");
                         lastErrorMessage = msg;
@@ -322,17 +370,17 @@ public class RoosterCloudService extends Service {
                     }
                 }
                 if (!serviceRunning) break;
-                long maxBackoff = "FEATURE_DISABLED".equals(connectionState) ? 60_000L : 30_000L;
-                long jitter = (long) (Math.random() * 1_000L);
-                sleepSafe(Math.min(backoffMs + jitter, maxBackoff));
-                backoffMs = Math.min(backoffMs * 2L, maxBackoff);
+                long maxBackoff = "FEATURE_DISABLED".equals(connectionState) ? 60_000L : 15_000L;
+                long jitter = (long) (Math.random() * 1_500L);
+                sleepSafe(Math.min(currentBackoffMs + jitter, maxBackoff));
+                currentBackoffMs = Math.min(currentBackoffMs * 2L, maxBackoff);
             }
         }, "RoosterCloudWss");
         wsThread.start();
     }
 
     private String ensureValidAccessToken() throws Exception {
-        long now = System.currentTimeMillis();
+        long now = secureStore.getTrustedNowEpochMs();
         String existing = secureStore.getAccessToken();
         long exp = secureStore.getAccessTokenExpiresAtMs();
         if (existing != null && !existing.isEmpty() && exp > now + 120_000L) {
@@ -564,26 +612,48 @@ public class RoosterCloudService extends Service {
     private void startHeartbeatSender() {
         stopHeartbeatSender();
         if (heartbeatExecutor == null || heartbeatExecutor.isShutdown()) return;
-        // Dedicated background scheduler (every 20s) — never stalls if UI thread is behind HDMI
+        // Dedicated background scheduler (every 15s) with stale-pong half-open socket watchdog.
+        // Never stalls if UI thread is behind HDMI; minimizes backend writes by sending full HEARTBEAT every 30s.
         heartbeatFuture = heartbeatExecutor.scheduleAtFixedRate(() -> {
             if (!serviceRunning || !"CONNECTED".equals(connectionState)) return;
+            long lastRx = cloudClient.getLastInboundElapsedMs();
+            if (lastRx > 0L && (SystemClock.elapsedRealtime() - lastRx) > 35_000L) {
+                Log.w(TAG, "Stale WSS connection (>35s no server frame) — forcing instant reconnect");
+                cloudClient.closeWebSocket();
+                synchronized (wsSleepLock) {
+                    wsSleepLock.notifyAll();
+                }
+                return;
+            }
             try {
-                SessionState.Snapshot snap = stateRepo.loadSnapshot();
-                String screen = mapCurrentScreen(snap.state);
-                JSONObject hbPayload = new JSONObject()
-                        .put("appVersion", "2.4")
-                        .put("androidVersion", Build.VERSION.RELEASE)
-                        .put("model", Build.MODEL)
-                        .put("manufacturer", Build.MANUFACTURER)
-                        .put("currentScreen", screen)
-                        .put("backendConnected", true)
-                        .put("cachedSessionValid", secureStore.getSessionLockDeadlineEpochMs() > secureStore.getTrustedNowEpochMs());
-                JSONObject hb = new JSONObject()
-                        .put("type", "HEARTBEAT")
-                        .put("payload", hbPayload);
-                cloudClient.sendText(hb.toString());
-            } catch (Exception ignored) {}
-        }, 1_000L, 20_000L, TimeUnit.MILLISECONDS);
+                heartbeatTickCount++;
+                // Lightweight keepalive ping every 15s
+                cloudClient.sendText("{\"type\":\"PING\"}");
+                // Full telemetry heartbeat every 30s (every 2nd tick)
+                if (heartbeatTickCount % 2 == 0) {
+                    SessionState.Snapshot snap = stateRepo.loadSnapshot();
+                    String screen = mapCurrentScreen(snap.state);
+                    JSONObject hbPayload = new JSONObject()
+                            .put("appVersion", "2.4")
+                            .put("androidVersion", Build.VERSION.RELEASE)
+                            .put("model", Build.MODEL)
+                            .put("manufacturer", Build.MANUFACTURER)
+                            .put("currentScreen", screen)
+                            .put("backendConnected", true)
+                            .put("cachedSessionValid", secureStore.getSessionLockDeadlineEpochMs() > secureStore.getTrustedNowEpochMs());
+                    JSONObject hb = new JSONObject()
+                            .put("type", "HEARTBEAT")
+                            .put("payload", hbPayload);
+                    cloudClient.sendText(hb.toString());
+                }
+            } catch (Exception e) {
+                // Write failed -> broken pipe / half-open socket; reconnect immediately
+                cloudClient.closeWebSocket();
+                synchronized (wsSleepLock) {
+                    wsSleepLock.notifyAll();
+                }
+            }
+        }, 1_000L, 15_000L, TimeUnit.MILLISECONDS);
     }
 
     private void stopHeartbeatSender() {
