@@ -87,6 +87,11 @@ public class SessionStateManager {
         return current;
     }
 
+    public synchronized SessionState.Snapshot reloadFromStore() {
+        this.current = store.loadSnapshot();
+        return this.current;
+    }
+
     public synchronized Result applyCommand(Command cmd, long nowMs) {
         if (cmd == null || cmd.commandType.isEmpty()) {
             return new Result(false, "FAILED", "Missing commandType", current);
@@ -95,6 +100,7 @@ public class SessionStateManager {
             return new Result(false, "FAILED", "Command expired before delivery", current);
         }
         if (!cmd.commandId.isEmpty() && store.hasProcessedCommand(cmd.commandId)) {
+            this.current = store.loadSnapshot();
             return new Result(true, "APP_STATE_CONFIRMED", "Idempotent duplicate command ignored", current);
         }
 

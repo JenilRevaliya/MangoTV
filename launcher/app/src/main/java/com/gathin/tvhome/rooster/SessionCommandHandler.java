@@ -28,7 +28,7 @@ public class SessionCommandHandler {
     }
 
     public void restorePersistedState() {
-        overlay.render(stateManager.getSnapshot());
+        overlay.render(stateManager.reloadFromStore());
     }
 
     /**
