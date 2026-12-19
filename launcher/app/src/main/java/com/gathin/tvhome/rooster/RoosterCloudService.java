@@ -74,6 +74,7 @@ public class RoosterCloudService extends Service {
     private RoosterHdmiHudOverlay hdmiHudOverlay;
     private volatile long hudVisibleUntilElapsedMs = 0L;
     private volatile boolean serviceRunning = false;
+    private final java.util.LinkedHashSet<String> recentCommandIds = new java.util.LinkedHashSet<>();
     private Thread wsThread;
     private final Object wsSleepLock = new Object();
     private PowerManager.WakeLock wakeLock;
@@ -402,11 +403,26 @@ public class RoosterCloudService extends Service {
         if (payload == null) payload = cmdObj.optJSONObject("payload");
         if (payload == null) payload = new JSONObject();
 
-        // Guard against re-executing already-processed command IDs on reconnect
-        if (!commandId.isEmpty() && stateRepo.loadSnapshot().lastCommandId.equals(commandId)) {
-            sendCommandAck(commandId);
-            return;
+        // Strict in-memory + persisted deduplication so duplicate WSS frames never fire twice
+        if (!commandId.isEmpty()) {
+            boolean duplicate;
+            synchronized (recentCommandIds) {
+                duplicate = !recentCommandIds.add(commandId);
+                while (recentCommandIds.size() > 200) {
+                    java.util.Iterator<String> it = recentCommandIds.iterator();
+                    if (it.hasNext()) {
+                        it.next();
+                        it.remove();
+                    }
+                }
+            }
+            if (duplicate || stateRepo.loadSnapshot().lastCommandId.equals(commandId)) {
+                Log.i(TAG, "Ignored duplicate commandId=" + commandId + " type=" + commandType);
+                sendCommandAck(commandId);
+                return;
+            }
         }
+        Log.i(TAG, "RX cloud command type=" + commandType + " id=" + commandId);
 
         boolean isUnlockSync = "SYNC_SESSION".equalsIgnoreCase(commandType)
                 && (payload.optBoolean("dismissExpiry", false) || payload.optBoolean("resetReady", false));
@@ -480,10 +496,24 @@ public class RoosterCloudService extends Service {
         );
 
         long trustedNow = secureStore.getTrustedNowEpochMs();
+        boolean isLockCmd = "SHOW_EXPIRY".equalsIgnoreCase(effectiveCommandType) || "EXIT_HDMI".equalsIgnoreCase(effectiveCommandType);
+
+        // Persist state synchronously BEFORE bringing activity to front so onNewIntent/onResume always reads authoritative state
+        if (isLockCmd || "OWNER_UNLOCK".equalsIgnoreCase(effectiveCommandType)) {
+            try {
+                new SessionStateManager(stateRepo).applyCommand(cmd, trustedNow);
+            } catch (Exception e) {
+                Log.e(TAG, "Sync state persist failed: " + e.getMessage());
+            }
+        }
+
         dispatchCommand(cmd, trustedNow);
 
-        if ("SHOW_EXPIRY".equalsIgnoreCase(commandType)) {
+        if (isLockCmd) {
             bringLauncherToFront();
+            sendHeartbeatNowAsync();
+        } else if ("OWNER_UNLOCK".equalsIgnoreCase(effectiveCommandType)) {
+            sendHeartbeatNowAsync();
         }
 
         if (!commandId.isEmpty()) {
@@ -515,12 +545,20 @@ public class RoosterCloudService extends Service {
     }
 
     private void bringLauncherToFront() {
-        try {
-            Intent launch = new Intent(this, MainActivity.class);
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            launch.putExtra("commandType", "RESTORE_LOCK");
-            startActivity(launch);
-        } catch (Exception ignored) {}
+        mainHandler.post(() -> {
+            try {
+                Intent launch = new Intent(this, MainActivity.class);
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                launch.putExtra("commandType", "RESTORE_LOCK");
+                startActivity(launch);
+                Log.i(TAG, "bringLauncherToFront dispatched MainActivity");
+            } catch (Exception e) {
+                Log.e(TAG, "bringLauncherToFront FAILED: " + e.getMessage(), e);
+            }
+        });
     }
 
     private void startHeartbeatSender() {

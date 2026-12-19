@@ -2317,6 +2317,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         updateGreeting();
         updateWifiLabel();
         updateRoosterLauncherBranding();
+        if (roosterCommandHandler != null) {
+            roosterCommandHandler.restorePersistedState();
+        }
         updateInputsButton();
         if (showStats) startStats();
         sky.update();
