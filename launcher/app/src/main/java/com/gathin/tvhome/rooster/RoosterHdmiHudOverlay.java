@@ -14,34 +14,21 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
-import android.view.animation.AccelerateInterpolator;
-import android.view.animation.Animation;
-import android.view.animation.DecelerateInterpolator;
-import android.view.animation.TranslateAnimation;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Single unified, zero-jitter alert overlay rendered over both HDMI and MangoTV.
- *
- * Root cause fix for TCL Android 11 (C06) HWC flicker/vanish:
- *  - Avoids View.LAYER_TYPE_HARDWARE + FLAG_HARDWARE_ACCELERATED on TYPE_APPLICATION_OVERLAY
- *    which TCL's HDMI compositor drops during GPU texture swaps.
- *  - Uses a fixed-size transparent FrameLayout container so WindowManager never relayouts.
- *  - Uses classic TranslateAnimation (fillAfter=true) for silky 60fps slide-in / 10s hold / slide-out.
+ * Single unified, zero-animation, zero-jitter alert card rendered over HDMI and MangoTV.
+ * Appears instantaneously, stays rock-steady for exactly 10 seconds, and disappears cleanly.
  */
 public class RoosterHdmiHudOverlay {
     private static final String TAG = "RoosterHud";
-    private static final int CONTAINER_WIDTH_DP = 440;
-    private static final int CONTAINER_HEIGHT_DP = 104;
     private static final long STAY_MS = 10_000L;
 
     private final Context context;
     private final WindowManager windowManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    private FrameLayout containerView;
     private LinearLayout cardView;
     private TextView timeText;
     private TextView metaRow;
@@ -93,57 +80,18 @@ public class RoosterHdmiHudOverlay {
                 metaRow.setVisibility(View.GONE);
             }
 
-            cardView.clearAnimation();
             cardView.setVisibility(View.VISIBLE);
-
-            TranslateAnimation slideIn = new TranslateAnimation(
-                    Animation.RELATIVE_TO_PARENT, 1.0f,
-                    Animation.RELATIVE_TO_PARENT, 0.0f,
-                    Animation.RELATIVE_TO_SELF, 0.0f,
-                    Animation.RELATIVE_TO_SELF, 0.0f
-            );
-            slideIn.setDuration(360L);
-            slideIn.setInterpolator(new DecelerateInterpolator(2.0f));
-            slideIn.setFillAfter(true);
-            cardView.startAnimation(slideIn);
 
             long stayMs = Math.max(STAY_MS, Math.min(durationMs, 15_000L));
             Log.i(TAG, "Alert shown seq=" + mySeq + " stayMs=" + stayMs + " title=" + t);
 
             hideTask = () -> {
                 if (mySeq != alertSeq) return;
-                slideOutAndHide(mySeq);
+                detachImmediate();
+                Log.i(TAG, "Alert dismissed seq=" + mySeq);
             };
             mainHandler.postDelayed(hideTask, stayMs);
         });
-    }
-
-    private void slideOutAndHide(long mySeq) {
-        if (!attached || cardView == null) return;
-        TranslateAnimation slideOut = new TranslateAnimation(
-                Animation.RELATIVE_TO_PARENT, 0.0f,
-                Animation.RELATIVE_TO_PARENT, 1.0f,
-                Animation.RELATIVE_TO_SELF, 0.0f,
-                Animation.RELATIVE_TO_SELF, 0.0f
-        );
-        slideOut.setDuration(280L);
-        slideOut.setInterpolator(new AccelerateInterpolator(1.8f));
-        slideOut.setFillAfter(true);
-        slideOut.setAnimationListener(new Animation.AnimationListener() {
-            @Override
-            public void onAnimationStart(Animation animation) {}
-
-            @Override
-            public void onAnimationEnd(Animation animation) {
-                if (mySeq != alertSeq) return;
-                detachImmediate();
-                Log.i(TAG, "Alert dismissed seq=" + mySeq);
-            }
-
-            @Override
-            public void onAnimationRepeat(Animation animation) {}
-        });
-        cardView.startAnimation(slideOut);
     }
 
     public void hide() {
@@ -158,12 +106,9 @@ public class RoosterHdmiHudOverlay {
     }
 
     private void detachImmediate() {
-        if (cardView != null) {
-            cardView.clearAnimation();
-        }
-        if (attached && containerView != null && windowManager != null) {
+        if (attached && cardView != null && windowManager != null) {
             try {
-                windowManager.removeViewImmediate(containerView);
+                windowManager.removeViewImmediate(cardView);
             } catch (Exception ignored) {}
             attached = false;
         }
@@ -184,12 +129,7 @@ public class RoosterHdmiHudOverlay {
     private void ensureAttached() {
         if (attached || windowManager == null) return;
         try {
-            if (containerView == null) {
-                containerView = new FrameLayout(context);
-                containerView.setClipChildren(true);
-                containerView.setClipToPadding(true);
-                containerView.setPadding(dp(8), dp(8), dp(24), dp(8));
-
+            if (cardView == null) {
                 cardView = new LinearLayout(context);
                 cardView.setOrientation(LinearLayout.VERTICAL);
                 cardView.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -215,29 +155,22 @@ public class RoosterHdmiHudOverlay {
                 metaRow.setSingleLine(true);
                 metaRow.setPadding(0, dp(4), 0, 0);
                 cardView.addView(metaRow);
-
-                FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        Gravity.END | Gravity.TOP
-                );
-                containerView.addView(cardView, cardLp);
             }
 
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    dp(CONTAINER_WIDTH_DP),
-                    dp(CONTAINER_HEIGHT_DP),
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
                     overlayType(),
                     overlayFlags(),
                     PixelFormat.TRANSLUCENT
             );
             lp.gravity = Gravity.TOP | Gravity.END;
-            lp.x = 0;
-            lp.y = dp(20);
-            windowManager.addView(containerView, lp);
+            lp.x = dp(24);
+            lp.y = dp(24);
+            windowManager.addView(cardView, lp);
             attached = true;
         } catch (Exception e) {
-            Log.w(TAG, "Unable to attach unified HUD container: " + e.getMessage());
+            Log.w(TAG, "Unable to attach unified HUD card: " + e.getMessage());
             attached = false;
         }
     }

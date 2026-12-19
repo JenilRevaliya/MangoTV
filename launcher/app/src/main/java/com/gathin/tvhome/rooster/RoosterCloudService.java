@@ -224,10 +224,11 @@ public class RoosterCloudService extends Service {
                     long deadline = secureStore.getSessionLockDeadlineEpochMs();
                     long trustedNow = secureStore.getTrustedNowEpochMs();
                     if (deadline > 0L && trustedNow >= deadline) {
-                        hdmiHudOverlay.hide();
+                        // ALWAYS clear the stale deadline immediately so the watchdog never loops hide() every 1s
+                        secureStore.setSessionLockDeadlineEpochMs(0L);
                         SessionState.Snapshot snap = stateRepo.loadSnapshot();
                         if (snap.state == SessionState.ACTIVE) {
-                            secureStore.setSessionLockDeadlineEpochMs(0L);
+                            hdmiHudOverlay.hide();
                             SessionStateManager.Command expireCmd = new SessionStateManager.Command(
                                     "local-expire-" + deadline,
                                     "SHOW_EXPIRY",
