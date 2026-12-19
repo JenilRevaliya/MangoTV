@@ -164,6 +164,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private MangoRemotePairingManager remotePairingManager;
     private MangoRemoteKeyInjector remoteKeyInjector;
 
+    // Play Rooster Session State & Expiry Lock
+    private com.gathin.tvhome.rooster.RoosterOverlayController roosterOverlay;
+    private com.gathin.tvhome.rooster.SessionCommandHandler roosterCommandHandler;
+
     // AirPods detection and Apple TV-grade HUD
     private AirPodsDetector airPodsDetector;
     private AirPodsDevice currentAirPodsDevice;
@@ -384,6 +388,38 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         root.setBackgroundColor(cfg.backgroundColor);
         root.setSoundEffectsEnabled(false);
 
+        com.gathin.tvhome.rooster.LocalStateRepository roosterRepo =
+                new com.gathin.tvhome.rooster.LocalStateRepository(this);
+        com.gathin.tvhome.rooster.SessionStateManager roosterStateMgr =
+                new com.gathin.tvhome.rooster.SessionStateManager(roosterRepo);
+        com.gathin.tvhome.rooster.TvStatusReporter roosterReporter =
+                new com.gathin.tvhome.rooster.TvStatusReporter(this);
+        roosterOverlay = new com.gathin.tvhome.rooster.RoosterOverlayController(
+                this, (ViewGroup) root, roosterStateMgr, roosterReporter);
+        roosterCommandHandler = new com.gathin.tvhome.rooster.SessionCommandHandler(
+                roosterStateMgr, roosterOverlay, roosterReporter);
+        com.gathin.tvhome.rooster.RoosterCloudService.setCommandSink(
+                (cmd, trustedNowMs) -> roosterCommandHandler.handleAuthenticatedCloudCommand(cmd, trustedNowMs)
+        );
+        com.gathin.tvhome.rooster.RoosterCloudService.setConnectionStateListener(
+                state -> runOnUiThread(this::updateRoosterLauncherBranding)
+        );
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try {
+            Intent cloudSvc = new Intent(this, com.gathin.tvhome.rooster.RoosterCloudService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(cloudSvc);
+            } else {
+                startService(cloudSvc);
+            }
+        } catch (Exception ignored) {}
+        roosterCommandHandler.handleIntent(getIntent());
+        View btnRoosterCafe = findViewById(R.id.btnRoosterCafe);
+        if (btnRoosterCafe != null) {
+            btnRoosterCafe.setOnClickListener(v -> startActivity(new Intent(this, com.gathin.tvhome.rooster.RoosterPairingActivity.class)));
+        }
+        updateRoosterLauncherBranding();
+
         try {
             AudioAttributes audioAttributes = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
@@ -592,12 +628,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusTile(lastFocused % COLUMNS);
                 return true;
             }
-            int leftButton = R.id.btnWifi;
+            View cafeBtn = findViewById(R.id.btnRoosterCafe);
+            int leftButton = (cafeBtn != null && cafeBtn.getVisibility() == View.VISIBLE) ? R.id.btnRoosterCafe : R.id.btnWifi;
             int rightButton = btnReorder.getVisibility() == View.VISIBLE ? R.id.btnReorder :
                     (btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : R.id.btnSettings);
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
             return keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && v.getId() == rightButton;
         };
+        View btnRoosterCafeForKeys = findViewById(R.id.btnRoosterCafe);
+        if (btnRoosterCafeForKeys != null) {
+            btnRoosterCafeForKeys.setOnKeyListener(pillKeys);
+        }
         btnInputs.setOnKeyListener(pillKeys);
         btnWifi.setOnKeyListener(pillKeys);
         btnSettings.setOnKeyListener(pillKeys);
@@ -819,9 +860,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
         // 1. Top bar menu buttons
         int id = focused.getId();
-        if (id == R.id.btnWifi || id == R.id.btnSettings || id == R.id.btnInputs || id == R.id.btnReorder) {
+        if (id == R.id.btnRoosterCafe || id == R.id.btnWifi || id == R.id.btnSettings || id == R.id.btnInputs || id == R.id.btnReorder) {
+            View cafeBtn = findViewById(R.id.btnRoosterCafe);
+            int leftButton = (cafeBtn != null && cafeBtn.getVisibility() == View.VISIBLE) ? R.id.btnRoosterCafe : R.id.btnWifi;
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP) return false; // At absolute top
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return id != R.id.btnWifi;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return id != leftButton;
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 int rightButton = (btnReorder != null && btnReorder.getVisibility() == View.VISIBLE) ? R.id.btnReorder :
                         ((btnInputs != null && btnInputs.getVisibility() == View.VISIBLE) ? R.id.btnInputs : R.id.btnSettings);
@@ -2079,6 +2122,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         Log.i("TvHome", "onNewIntent: action=" + (intent != null ? intent.getAction() : "null"));
+        if (intent != null && intent.hasExtra("commandType") && roosterCommandHandler != null) {
+            roosterCommandHandler.handleIntent(intent);
+            return;
+        }
         if (openLauncherSettingsIfAsked(intent)) return;
         if (intent != null && "com.gathin.tvhome.action.ADD_WATCH_NEXT".equals(intent.getAction())) {
             ContentValues cv = new ContentValues();
@@ -2117,6 +2164,138 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    private void updateRoosterLauncherBranding() {
+        try {
+            View domainSubtitle = findViewById(R.id.roosterDomainSubtitle);
+            View cafePill = findViewById(R.id.btnRoosterCafe);
+            View logoMangoTv = findViewById(R.id.logoMangoTv);
+            TextView cafeNameView = findViewById(R.id.roosterCafeName);
+            TextView cafeInitialsView = findViewById(R.id.roosterCafeInitials);
+            TextView btnWifi = findViewById(R.id.btnWifi);
+            TextView btnSettings = findViewById(R.id.btnSettings);
+            TextView btnInputs = findViewById(R.id.btnInputs);
+            if (domainSubtitle == null || cafePill == null) return;
+
+            com.gathin.tvhome.rooster.SecureDeviceStore store = new com.gathin.tvhome.rooster.SecureDeviceStore(this);
+            boolean paired = store.isPaired();
+            String connState = com.gathin.tvhome.rooster.RoosterCloudService.connectionState;
+            float density = getResources().getDisplayMetrics().density;
+
+            if (!paired) {
+                domainSubtitle.setVisibility(View.GONE);
+                cafePill.setVisibility(View.GONE);
+                if (btnWifi != null) btnWifi.setNextFocusLeftId(R.id.btnWifi);
+                if (btnSettings != null) {
+                    btnSettings.setText(R.string.settings);
+                    btnSettings.setCompoundDrawablePadding(Math.round(10 * density));
+                    btnSettings.setPadding(Math.round(18 * density), 0, Math.round(22 * density), 0);
+                    if (btnSettings.getLayoutParams() != null) {
+                        btnSettings.getLayoutParams().width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        btnSettings.requestLayout();
+                    }
+                }
+                if (btnInputs != null) {
+                    btnInputs.setText(R.string.inputs);
+                    btnInputs.setCompoundDrawablePadding(Math.round(10 * density));
+                    btnInputs.setPadding(Math.round(18 * density), 0, Math.round(22 * density), 0);
+                    if (btnInputs.getLayoutParams() != null) {
+                        btnInputs.getLayoutParams().width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                        btnInputs.requestLayout();
+                    }
+                }
+                if (logoMangoTv != null && logoMangoTv.getLayoutParams() != null) {
+                    logoMangoTv.getLayoutParams().height = Math.round(28 * density);
+                    logoMangoTv.requestLayout();
+                }
+                return;
+            }
+
+            // Always keep background cloud service running while paired (survives HDMI switches)
+            if ("NOT_PAIRED".equals(connState) || "DISCONNECTED".equals(connState)) {
+                try {
+                    Intent svc = new Intent(this, com.gathin.tvhome.rooster.RoosterCloudService.class);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(svc);
+                    } else {
+                        startService(svc);
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            // Paired: compact logo + 44dp icon-only Settings/Inputs pills so nothing overlaps Date/Weather
+            if (logoMangoTv != null && logoMangoTv.getLayoutParams() != null) {
+                logoMangoTv.getLayoutParams().height = Math.round(22 * density);
+                logoMangoTv.requestLayout();
+            }
+            if (btnSettings != null) {
+                btnSettings.setText("");
+                btnSettings.setCompoundDrawablePadding(0);
+                btnSettings.setPadding(Math.round(12 * density), 0, Math.round(12 * density), 0);
+                btnSettings.setContentDescription(getString(R.string.settings));
+                if (btnSettings.getLayoutParams() != null) {
+                    btnSettings.getLayoutParams().width = Math.round(44 * density);
+                    btnSettings.requestLayout();
+                }
+            }
+            if (btnInputs != null) {
+                btnInputs.setText("");
+                btnInputs.setCompoundDrawablePadding(0);
+                btnInputs.setPadding(Math.round(12 * density), 0, Math.round(12 * density), 0);
+                btnInputs.setContentDescription(getString(R.string.inputs));
+                if (btnInputs.getLayoutParams() != null) {
+                    btnInputs.getLayoutParams().width = Math.round(44 * density);
+                    btnInputs.requestLayout();
+                }
+            }
+            if (btnWifi != null) btnWifi.setNextFocusLeftId(R.id.btnRoosterCafe);
+            cafePill.setNextFocusRightId(R.id.btnWifi);
+            cafePill.setNextFocusLeftId(R.id.btnRoosterCafe);
+            cafePill.setBackgroundResource(R.drawable.pill_bg);
+            cafePill.setOnFocusChangeListener((v, hasFocus) -> {
+                if (cafeNameView != null) {
+                    cafeNameView.setTextColor(hasFocus ? android.graphics.Color.parseColor("#111216") : android.graphics.Color.WHITE);
+                }
+                v.animate()
+                        .scaleX(hasFocus ? 1.05f : 1.0f)
+                        .scaleY(hasFocus ? 1.05f : 1.0f)
+                        .setDuration(100L)
+                        .start();
+            });
+
+            String name = store.getCafeName();
+            if (name == null || name.trim().isEmpty()) name = store.getStationLabel();
+            if (name == null || name.trim().isEmpty()) name = "Play Rooster";
+            if (cafeNameView != null) cafeNameView.setText(name);
+            if (cafeInitialsView != null) {
+                String[] parts = name.trim().split("\\s+");
+                String init = parts.length >= 2
+                        ? ("" + parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase()
+                        : name.trim().substring(0, Math.min(2, name.trim().length())).toUpperCase();
+                cafeInitialsView.setText(init);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                bg.setColor(android.graphics.Color.parseColor("#F36B32"));
+                cafeInitialsView.setBackground(bg);
+            }
+            View liveDot = findViewById(R.id.roosterCafeLiveDot);
+            if (liveDot != null) {
+                String dotHex = "CONNECTED".equals(connState)
+                        ? "#22C55E"
+                        : "CONNECTING".equals(connState)
+                                ? "#FACC15"
+                                : "FEATURE_DISABLED".equals(connState)
+                                        ? "#EF4444"
+                                        : "#F97316";
+                android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
+                dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                dot.setColor(android.graphics.Color.parseColor(dotHex));
+                liveDot.setBackground(dot);
+            }
+            domainSubtitle.setVisibility("CONNECTED".equals(connState) ? View.VISIBLE : View.GONE);
+            cafePill.setVisibility(View.VISIBLE);
+        } catch (Exception ignored) {}
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -2137,6 +2316,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         rebuildOnResume = false;
         updateGreeting();
         updateWifiLabel();
+        updateRoosterLauncherBranding();
         updateInputsButton();
         if (showStats) startStats();
         sky.update();
@@ -2285,6 +2465,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (roosterOverlay != null) {
+            roosterOverlay.stopTimers();
+        }
         cleanupBudsConnectionReceiver();
         if (a2dpProxy != null) {
             try {
@@ -2454,6 +2637,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (roosterOverlay != null && roosterOverlay.handleKeyEvent(event)) {
+            return true;
+        }
         if (isSyntheticNav) {
             if (handleSettingsKey(event)) return true;
             if (!reordering) return super.dispatchKeyEvent(event);
@@ -2883,6 +3069,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public void onBackPressed() {
+        if (roosterOverlay != null && roosterOverlay.isLocked()) {
+            return;
+        }
         if (airPlayVideoContainer != null && airPlayVideoContainer.getVisibility() == View.VISIBLE) {
             stopAirPlayVideo();
             dismissAirPlayHud();
