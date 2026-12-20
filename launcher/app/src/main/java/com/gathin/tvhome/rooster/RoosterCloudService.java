@@ -500,9 +500,10 @@ public class RoosterCloudService extends Service {
         if ("SHOW_WARNING".equalsIgnoreCase(commandType) || "TEST_NOTIFICATION".equalsIgnoreCase(commandType)) {
             String station = payload.optString("stationLabel", payload.optString("stationName", secureStore.getStationLabel()));
             String playerName = payload.optString("playerName", "");
+            String gameTitle = payload.optString("gameTitle", "");
             int mins = payload.optInt("remainingMinutes", payload.optInt("minutesRemaining", payload.optInt("warningMinutes", 0)));
             String timeLabel = mins > 0 ? ("⏱  " + mins + " min left") : "⏱  Time Warning";
-            hdmiHudOverlay.showTimerAlert(timeLabel, station, playerName, 10_000L);
+            hdmiHudOverlay.showTimerAlert(timeLabel, station, playerName, gameTitle, 10_000L);
             if (expiresAt > secureStore.getTrustedNowEpochMs()) {
                 secureStore.setSessionLockDeadlineEpochMs(expiresAt);
             }

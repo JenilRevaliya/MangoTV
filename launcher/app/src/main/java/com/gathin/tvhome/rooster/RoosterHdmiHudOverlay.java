@@ -31,6 +31,7 @@ public class RoosterHdmiHudOverlay {
 
     private LinearLayout cardView;
     private TextView timeText;
+    private TextView gameRow;
     private TextView metaRow;
     private boolean attached = false;
     private Runnable hideTask;
@@ -49,6 +50,16 @@ public class RoosterHdmiHudOverlay {
     }
 
     public void showTimerAlert(String timeLabel, String stationLabel, String playerName, long durationMs) {
+        showTimerAlert(timeLabel, stationLabel, playerName, "", durationMs);
+    }
+
+    public void showTimerAlert(
+            String timeLabel,
+            String stationLabel,
+            String playerName,
+            String gameTitle,
+            long durationMs
+    ) {
         if (!canDrawOverlay() || windowManager == null) {
             Log.w(TAG, "Cannot draw overlay: canDrawOverlay=" + canDrawOverlay());
             return;
@@ -60,10 +71,17 @@ public class RoosterHdmiHudOverlay {
                 hideTask = null;
             }
             ensureAttached();
-            if (!attached || cardView == null || timeText == null || metaRow == null) return;
+            if (!attached || cardView == null || timeText == null || gameRow == null || metaRow == null) return;
 
             String t = (timeLabel == null || timeLabel.trim().isEmpty()) ? "⏱  5 min left" : timeLabel.trim();
             timeText.setText(t);
+
+            if (gameTitle != null && !gameTitle.trim().isEmpty()) {
+                gameRow.setText("🎮  " + gameTitle.trim());
+                gameRow.setVisibility(View.VISIBLE);
+            } else {
+                gameRow.setVisibility(View.GONE);
+            }
 
             StringBuilder meta = new StringBuilder();
             if (stationLabel != null && !stationLabel.trim().isEmpty()) {
@@ -148,9 +166,17 @@ public class RoosterHdmiHudOverlay {
                 timeText.setSingleLine(true);
                 cardView.addView(timeText);
 
+                gameRow = new TextView(context);
+                gameRow.setTextColor(Color.parseColor("#FDBA74"));
+                gameRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                gameRow.setTypeface(Typeface.DEFAULT_BOLD);
+                gameRow.setSingleLine(true);
+                gameRow.setPadding(0, dp(4), 0, 0);
+                cardView.addView(gameRow);
+
                 metaRow = new TextView(context);
                 metaRow.setTextColor(Color.parseColor("#E4E4E7"));
-                metaRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                metaRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
                 metaRow.setTypeface(Typeface.DEFAULT_BOLD);
                 metaRow.setSingleLine(true);
                 metaRow.setPadding(0, dp(4), 0, 0);

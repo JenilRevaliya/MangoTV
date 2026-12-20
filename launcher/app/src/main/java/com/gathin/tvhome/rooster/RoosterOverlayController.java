@@ -256,170 +256,18 @@ public class RoosterOverlayController {
     private void renderExpiredLock(SessionState.Snapshot snap) {
         overlayRoot.removeAllViews();
         overlayRoot.setVisibility(View.VISIBLE);
-        overlayRoot.setBackgroundColor(Color.parseColor("#0B0A09"));
+        overlayRoot.setBackgroundColor(Color.parseColor("#0A0A0D"));
         overlayRoot.setClickable(true);
         overlayRoot.setFocusable(true);
         overlayRoot.setFocusableInTouchMode(true);
         overlayRoot.requestFocus();
 
-        // Moving Play Rooster gradient border around the full screen
-        MovingGradientBorderView borderView = new MovingGradientBorderView(activity, dp(10));
-        overlayRoot.addView(borderView, new FrameLayout.LayoutParams(
+        RoosterSessionExpiredView lockView = new RoosterSessionExpiredView(activity, snap);
+        overlayRoot.addView(lockView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-
-        gradientBorderAnimator = ValueAnimator.ofFloat(0f, 360f);
-        gradientBorderAnimator.setDuration(3600L);
-        gradientBorderAnimator.setRepeatCount(ValueAnimator.INFINITE);
-        gradientBorderAnimator.setInterpolator(new LinearInterpolator());
-        gradientBorderAnimator.addUpdateListener(anim -> borderView.setAngle((float) anim.getAnimatedValue()));
-        gradientBorderAnimator.start();
-
-        // Top-left: ONLY website
-        TextView brand = new TextView(activity);
-        brand.setText("WWW.PLAYROOSTER.IN");
-        brand.setTextColor(Color.parseColor("#F36B32"));
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        brand.setTypeface(Typeface.DEFAULT_BOLD);
-        brand.setLetterSpacing(0.16f);
-        FrameLayout.LayoutParams brandLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.START
-        );
-        brandLp.topMargin = dp(34);
-        brandLp.leftMargin = dp(42);
-        overlayRoot.addView(brand, brandLp);
-
-        // Top-right: Cafe Name + District below it
-        LinearLayout cafeCorner = new LinearLayout(activity);
-        cafeCorner.setOrientation(LinearLayout.VERTICAL);
-        cafeCorner.setGravity(Gravity.END);
-        TextView cafeTitle = new TextView(activity);
-        cafeTitle.setText(snap.cafeName.isEmpty() ? "Play Rooster" : snap.cafeName);
-        cafeTitle.setTextColor(Color.WHITE);
-        cafeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        cafeTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        cafeTitle.setGravity(Gravity.END);
-        cafeCorner.addView(cafeTitle);
-        if (!snap.district.isEmpty()) {
-            TextView distText = new TextView(activity);
-            distText.setText(snap.district);
-            distText.setTextColor(Color.parseColor("#A8A29E"));
-            distText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            distText.setGravity(Gravity.END);
-            cafeCorner.addView(distText);
-        }
-        FrameLayout.LayoutParams cornerLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END
-        );
-        cornerLp.topMargin = dp(32);
-        cornerLp.rightMargin = dp(42);
-        overlayRoot.addView(cafeCorner, cornerLp);
-
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(56), dp(48), dp(56), dp(48));
-
-        // Lock SVG/Vector Icon
-        LockIconView lockIcon = new LockIconView(activity);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(64), dp(64));
-        box.addView(lockIcon, iconLp);
-
-        // Station pill (never show raw model codes)
-        if (!snap.stationLabel.isEmpty() && !"Station".equalsIgnoreCase(snap.stationLabel)) {
-            TextView stationPill = new TextView(activity);
-            stationPill.setText(snap.stationLabel);
-            stationPill.setTextColor(Color.WHITE);
-            stationPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-            stationPill.setTypeface(Typeface.DEFAULT_BOLD);
-            stationPill.setPadding(dp(22), dp(8), dp(22), dp(8));
-            GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setColor(Color.parseColor("#1C1917"));
-            pillBg.setStroke(dp(1), Color.parseColor("#3F3A36"));
-            pillBg.setCornerRadius(dp(999));
-            stationPill.setBackground(pillBg);
-            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            stLp.topMargin = dp(18);
-            box.addView(stationPill, stLp);
-        }
-
-        // Only show PS5 + Game Name when an active/ended game exists
-        if (!snap.gameTitle.isEmpty()) {
-            LinearLayout gameRow = new LinearLayout(activity);
-            gameRow.setOrientation(LinearLayout.HORIZONTAL);
-            gameRow.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams gRowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            gRowLp.topMargin = dp(16);
-
-            TextView ps5Badge = new TextView(activity);
-            ps5Badge.setText("PS5");
-            ps5Badge.setTextColor(Color.WHITE);
-            ps5Badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            ps5Badge.setTypeface(Typeface.DEFAULT_BOLD);
-            ps5Badge.setLetterSpacing(0.12f);
-            ps5Badge.setPadding(dp(14), dp(6), dp(14), dp(6));
-            GradientDrawable ps5Bg = new GradientDrawable();
-            ps5Bg.setColor(Color.parseColor("#00439C"));
-            ps5Bg.setCornerRadius(dp(999));
-            ps5Badge.setBackground(ps5Bg);
-            gameRow.addView(ps5Badge);
-
-            TextView gameName = new TextView(activity);
-            gameName.setText(snap.gameTitle);
-            gameName.setTextColor(Color.parseColor("#FDBA74"));
-            gameName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-            gameName.setTypeface(Typeface.DEFAULT_BOLD);
-            LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            gLp.leftMargin = dp(12);
-            gameRow.addView(gameName, gLp);
-            box.addView(gameRow, gRowLp);
-        }
-
-        TextView title = new TextView(activity);
-        title.setText("SESSION TIME UP");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 56);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        titleLp.topMargin = dp(20);
-        box.addView(title, titleLp);
-
-        TextView subtitle = new TextView(activity);
-        subtitle.setText("Please contact the admin at the front desk.");
-        subtitle.setTextColor(Color.parseColor("#D6D3D1"));
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        subtitle.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        subLp.topMargin = dp(14);
-        box.addView(subtitle, subLp);
-
-        FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-        );
-        overlayRoot.addView(box, boxLp);
+        lockView.loadLiveContext();
     }
 
     private void renderIdentifyScreen(SessionState.Snapshot snap) {
